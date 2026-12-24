@@ -1,0 +1,15 @@
+# 测试截图（体积大，可用 test/smoke.py、test/extras.py 重新生成）
+steam-dragon-demo/test/shots/
+
+# 便携压缩包（打包产物，可重新生成）
+steam-dragon-demo-portable.zip
+
+# Python 缓存
+__pycache__/
+*.pyc
+
+# 编辑器 / 系统杂项
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

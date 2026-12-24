@@ -1,0 +1,9 @@
+# ============================================================================
+#  开发 / 验收测试专用依赖（运行游戏本身不需要安装这些）
+#  安装： py -m pip install -r requirements-dev.txt
+#  运行测试（需本机装有 Microsoft Edge；测试通过 channel="msedge" 复用系统浏览器，无需下载浏览器内核）：
+#     py server.py --no-browser   （另开一个终端保持运行）
+#     py -X utf8 test/smoke.py
+#     py -X utf8 test/extras.py
+# ============================================================================
+playwright==1.66.1
