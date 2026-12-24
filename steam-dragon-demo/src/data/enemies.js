@@ -10,30 +10,39 @@ export const ENEMIES = {
     id: 'gunner', name: '盗猎火枪手', sprite: 'gunner', tier: 'normal',
     hpMult: 2.4, atkMult: 1.35, defMult: 0.7, speed: 2.9, radius: 0.5, xpMult: 1.05,
     attack: { kind: 'ranged', range: 8.5, keep: 5.5, windup: 0.75, cd: 2.2, mult: 1.35, bulletSpeed: 10, dashBack: true },
+    // 26 精神力：火枪消耗「弹药能量」，不足时后撤装填（不攻击），无消耗敌人不显示蓝条
+    energy: { max: 60, perLevel: 4, cost: 22, regen: 9, fallback: 'reposition' },
     drop: 'fieldMob', gold: [2, 4],
   },
   golem: {
     id: 'golem', name: '蒸汽傀儡', sprite: 'golem', tier: 'normal',
     hpMult: 5.2, atkMult: 1.3, defMult: 1.5, speed: 1.9, radius: 0.7, xpMult: 1.15,
     attack: { kind: 'slam', range: 2.0, windup: 0.85, cd: 2.5, mult: 1.65, radius: 2.1, burn: { el: 'fire', v: 20 } },
+    // 26 精神力：重砸耗能，不足时改为普通挥击（fallback melee，低倍率）
+    energy: { max: 50, perLevel: 3, cost: 28, regen: 7, fallback: 'melee' },
     drop: 'fieldMob', gold: [2, 5],
   },
   overgolem: {
     id: 'overgolem', name: '过载蒸汽傀儡', sprite: 'overgolem', tier: 'elite', scale: 1.35,
     hpMult: 10.5, atkMult: 1.6, defMult: 1.8, speed: 2.0, radius: 0.85, xpMult: 3,
     attack: { kind: 'slam', range: 2.4, windup: 0.95, cd: 2.6, mult: 1.75, radius: 2.7, burn: { el: 'fire', v: 25 } },
+    energy: { max: 80, perLevel: 4, cost: 34, regen: 8, fallback: 'melee' },
     drop: 'fieldElite', gold: [12, 22], floatText: '精英',
   },
   abyss_drake: {
     id: 'abyss_drake', name: '深渊亚龙', sprite: 'abyss_drake', tier: 'worldboss', scale: 1.75,
     hpMult: 18, atkMult: 1.8, defMult: 1.7, speed: 4.0, radius: 0.95, xpMult: 8,
     attack: { kind: 'drake_boss', range: 2.2, windup: 0.5, cd: 1.8, mult: 1.2, breathMult: 1.6, breathRange: 6, breathAngle: 50, breathWindup: 0.95, burn: { el: 'fire', v: 25 }, dark: { el: 'dark', v: 20 } },
+    // 26 精神力：龙息耗能，不足时只撕咬
+    energy: { max: 120, perLevel: 5, cost: 45, regen: 10, fallback: 'bite' },
     drop: 'fieldElite', gold: [60, 90], floatText: '世界级首领',
   },
   leviathan: {
     id: 'leviathan', name: '利维坦残影', sprite: 'leviathan', tier: 'boss', scale: 1.0,
     hpMult: 42, atkMult: 2.0, defMult: 2.0, speed: 2.7, radius: 1.5, xpMult: 14,
     attack: { kind: 'leviathan' },
+    // 26 精神力：深海龙息 / 冲撞 / 落雷消耗能量，不足时只用爪击与扫射
+    energy: { max: 150, perLevel: 0, cost: 45, regen: 12, fallback: 'claw' },
     drop: 'boss', gold: [120, 180], floatText: '副本首领',
   },
   dummy: {

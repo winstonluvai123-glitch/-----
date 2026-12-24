@@ -11,10 +11,12 @@ import { dealDamage, healEntity, dmgNumber } from './combat.js';
 import { newStatus, tickStatuses, atkMult, aspdMult, isStunned, isSilenced, healMult } from './elements.js';
 import { getStats, totalLevel, addItemToBag, tickTempHeals, addTempHeal } from './character.js';
 import { CLASSES } from './data/classes.js';
+import { MYTHICS } from './data/mythic.js';
 import { TIER_BY_ID, TIERS, ELEMENT_INFO } from './data/items.js';
 import { ENEMIES, enemyStats, enemyXP } from './data/enemies.js';
 import { fieldOkAt } from './field.js';
-import { isBlockedAt, moveWithCollision } from './world.js';
+import { isBlockedAt, moveWithCollisionSafe, hasLineOfSight } from './world.js';
+import { createActorModel, createHeroActor, heroEquipSig } from './model3d.js';
 
 const YAW = CFG.CAMERA.YAW;
 const RIGHT = { x: Math.cos(YAW), z: -Math.sin(YAW) };
@@ -27,11 +29,11 @@ export function facingFromDir(x, z) { return Math.atan2(z, x); }
 //  玩家
 // ============================================================
 export function createPlayer(char) {
-  const sp = getActorSprite('hero_' + char.origin);
-  const actor = createSpriteActor(sp);
+  const actor = createHeroActor(char);
   const shadow = createShadow();
   const p = {
-    isPlayer: true, char,
+    isPlayer: true, char, modelSig: heroEquipSig(char), lastFacing: char.lastFacing !== undefined ? char.lastFacing : 0,
+    hoverTarget: null, dodgeArrowT: 0, dodgeDirX: 0, dodgeDirZ: 0,
     x: 0, z: 0, y: 0, facing: 0, radius: 0.42, height: 1.7,
     actor, shadow,
     status: newStatus(), iframe: 0,
@@ -57,8 +59,9 @@ export function createPlayer(char) {
   p.getCrit = () => ({ rate: p.stats.critRate, mult: p.stats.critMult });
   p.onCritResult = (crit) => {
     if (char.mythic && char.mythic.leviathan_fang) {
+      const maxRamp = (MYTHICS.leviathan_fang && MYTHICS.leviathan_fang.params && MYTHICS.leviathan_fang.params.critRampMax) || 6;
       if (crit) char.critRamp = 0;
-      else char.critRamp = Math.min((char.critRamp || 0) + 1, 6);
+      else char.critRamp = Math.min((char.critRamp || 0) + 1, maxRamp);
       p.refreshStats();
     }
   };
@@ -111,17 +114,23 @@ export function attachEntityVisuals(e) {
 export function createEnemy(enemyId, level, x, z, opts = {}) {
   const tpl = ENEMIES[enemyId];
   const st = enemyStats(tpl, level);
-  const sp = getActorSprite(tpl.sprite);
-  const actor = createSpriteActor(sp);
-  if (tpl.scale && tpl.scale !== 1) { actor.W *= tpl.scale; actor.H *= tpl.scale; }
+  const actor = createActorModel(tpl.sprite, { scale: tpl.scale || 1 });
   const shadow = createShadow();
   const dummy = tpl.tier === 'dummy';
+  // 26 敌人精神力：仅耗能敌人拥有能量条（无消耗敌人 hasEnergy=false，界面隐藏蓝条）
+  let mpMax = 0, mp = 0, mpCost = 0, mpRegen = 0, energyFallback = null;
+  if (tpl.energy) {
+    mpMax = Math.round(tpl.energy.max + (tpl.energy.perLevel || 0) * Math.max(0, level - 1));
+    mp = opts.mp !== undefined ? opts.mp : Math.round(mpMax * 0.65);
+    mpCost = tpl.energy.cost; mpRegen = tpl.energy.regen; energyFallback = tpl.energy.fallback || 'wait';
+  }
   const e = {
     id: nextId(), isEnemy: true, enemyId, tpl, name: tpl.name, level,
     tier: tpl.tier, isElite: tpl.tier === 'elite' || tpl.tier === 'worldboss',
     isBoss: tpl.tier === 'boss', isWorldBoss: tpl.tier === 'worldboss', isDummy: dummy,
-    x, z, y: 0, facing: Math.PI / 2, radius: tpl.radius, height: actor.H * 0.85,
-    hp: dummy ? 1e9 : st.hpMax, hpMax: dummy ? 1e9 : st.hpMax, atk: st.atk, def: st.def,
+    x, z, y: 0, facing: Math.PI / 2, radius: tpl.radius, height: actor.H * 0.92,
+    hp: dummy ? 1e9 : (opts.hp !== undefined ? opts.hp : st.hpMax), hpMax: dummy ? 1e9 : st.hpMax, atk: st.atk, def: st.def,
+    hasEnergy: !!tpl.energy, mp, mpMax, mpCost, mpRegen, energyFallback,
     status: newStatus(), iframe: 0, dead: false,
     actor, shadow,
     homeX: x, homeZ: z,
@@ -130,10 +139,14 @@ export function createEnemy(enemyId, level, x, z, opts = {}) {
     attackCd: 0.8 + Math.random() * 0.9, windupT: 0, windupTotal: 0, pendingAtk: null,
     knockX: 0, knockZ: 0, vy: 0,
     anim: 'idle', animT: Math.random() * 2, flashT: 0, walkPhase: 0,
-    packId: opts.packId || null, eventId: opts.eventId || null, summon: opts.summon || null, minion: !!opts.minion,
+    packId: opts.packId || null, eventId: opts.eventId || null, eventTargetIdx: opts.eventTargetIdx, summon: opts.summon || null, minion: !!opts.minion,
     deadT: 0, noRespawn: !!opts.noRespawn,
     ai: { atkPhase: 'idle', atkT: 0, sub: 0, pattern: null, phase: 0, breathCd: 4, hitDone: false },
     critImmune: false,
+    // 19 寻路 / 18 站位分散 / 23 仇恨提示
+    path: null, pathIdx: 0, pathT: 0, pathGoalKey: '', pathVer: -1,
+    slotAngle: (Math.random() - 0.5) * 1.4, slotDir: Math.random() < 0.5 ? 1 : -1, slotT: Math.random() * 2,
+    aiMsg: null, _aggro: false, _combatNotified: false, _seenTarget: null,
   };
   Object.defineProperty(e, 'level2', { value: level });
   e.atkValue = () => e.atk * atkMult(e.status);
@@ -145,7 +158,10 @@ export function createEnemy(enemyId, level, x, z, opts = {}) {
     if (!e.target || e.target.hp <= 0 || e.target.downed) {
       e.target = attacker;
     }
-    if (e.state === 'idle') { e.state = 'chase'; e.stateT = 0; }
+    if (e.state === 'idle') {
+      e.state = 'chase'; e.stateT = 0;
+      if (!e._aggro) { e._aggro = true; e.aiMsg = { text: '发现玩家！', kind: 'spot', t: 1.3 }; }
+    }
   };
   e.applyKnockback = (dx, dz, power, knockup) => {
     if (e.isDummy) return;
@@ -157,12 +173,17 @@ export function createEnemy(enemyId, level, x, z, opts = {}) {
   };
   e.onDamaged = (dmg, attacker, info) => {
     e.flashT = 0.1;
-    if (e.state === 'idle' && attacker && !attacker.isEnemy) { e.target = attacker; e.state = 'chase'; e.stateT = 0; }
+    if (e.state === 'idle' && attacker && !attacker.isEnemy) {
+      e.target = attacker; e.state = 'chase'; e.stateT = 0;
+      if (!e._aggro) { e._aggro = true; e.aiMsg = { text: '发现玩家！', kind: 'spot', t: 1.3 }; }
+    }
     if (e.onHpChanged) e.onHpChanged();
   };
   e.die = (killer, opts) => {
     if (e.dead) return;
     e.dead = true; e.hp = 0; e.state = 'dead'; e.deadT = 0.55; e.anim = 'dead'; e.animT = 0;
+    if (e.pendingTelegraph) { e.pendingTelegraph.remove(); e.pendingTelegraph = null; }
+    if (e.onHpChanged) e.onHpChanged();
     // 死亡粒子
     const col = e.isBoss ? 0x5ff0ff : e.isElite ? 0xff9a4c : 0xffd8a0;
     R.burst({ x: e.x, y: e.height * 0.5, z: e.z, count: e.isBoss ? 42 : e.isElite ? 20 : 12, color: col, speed: e.isBoss ? 6 : 3.5, life: 0.7, spread: 1.0, up: 0.9, gravity: -2 });
@@ -182,8 +203,7 @@ export const COMPANION_CFG = {
 
 export function createCompanion(kind, level, x, z) {
   const cfg = COMPANION_CFG[kind];
-  const sp = getActorSprite(cfg.sprite);
-  const actor = createSpriteActor(sp);
+  const actor = createActorModel(cfg.sprite);
   const shadow = createShadow();
   const baseHp = 3 + (level - 1) * 1.8;
   const hpMax = Math.round(baseHp * cfg.hpMult);
@@ -195,6 +215,9 @@ export function createCompanion(kind, level, x, z) {
     actor, shadow, anim: 'idle', animT: Math.random() * 2, flashT: 0, walkPhase: 0,
     anchorX: x, anchorZ: z, attackCd: 1, aiT: 0, tauntCd: 4, healCd: 2, dashCd: 0, castT: 0,
     temp: kind === 'ranger' && arguments.length > 4 ? !!arguments[4] : false,
+    // 20 寻路与卡住恢复
+    path: null, pathIdx: 0, pathT: 0, pathGoalKey: '', pathVer: -1,
+    stuckT: 0, lastX: x, lastZ: z, lastProgT: 0,
   };
   c.atkValue = () => c.atk * atkMult(c.status);
   c.defValue = () => c.def;
@@ -217,21 +240,28 @@ export function updateActorTransform(ent, dt) {
   const a = ent.actor;
   if (!a) return;
   if (ent.animT !== undefined) ent.animT += dt;
-  const dot = Math.cos(ent.facing) * RIGHT.x + Math.sin(ent.facing) * RIGHT.z;
-  const flip = dot < 0;
-  let frame = 0;
   const t = ent.animT || 0;
-  switch (ent.anim) {
-    case 'idle': frame = Math.floor(t * 2.4) % 2; break;
-    case 'walk': frame = Math.floor(t * 10) % 4; break;
-    case 'attack': frame = Math.min(2, Math.floor(t * 13) % 3); break;
-    case 'cast': frame = Math.floor(t * 7) % 2; break;
-    case 'hurt': frame = 0; break;
-    case 'dead': frame = 0; break;
-    default: frame = 0;
+  if (a.is3D) {
+    // 58/59/60：低多边形三维模型，按实际朝向往任意方向旋转，八方向自然成立
+    a.setAnim(ent.anim || 'idle', t);
+    a.mesh.position.set(ent.x, ent.y || 0, ent.z);
+    a.mesh.rotation.y = Math.PI / 2 - (ent.facing || 0);
+  } else {
+    const dot = Math.cos(ent.facing) * RIGHT.x + Math.sin(ent.facing) * RIGHT.z;
+    const flip = dot < 0;
+    let frame = 0;
+    switch (ent.anim) {
+      case 'idle': frame = Math.floor(t * 2.4) % 2; break;
+      case 'walk': frame = Math.floor(t * 10) % 4; break;
+      case 'attack': frame = Math.min(2, Math.floor(t * 13) % 3); break;
+      case 'cast': frame = Math.floor(t * 7) % 2; break;
+      case 'hurt': frame = 0; break;
+      case 'dead': frame = 0; break;
+      default: frame = 0;
+    }
+    a.setFrame(ent.anim, frame, flip);
+    a.mesh.position.set(ent.x, (a.H / 2 - 0.06) + (ent.y || 0), ent.z);
   }
-  a.setFrame(ent.anim, frame, flip);
-  a.mesh.position.set(ent.x + (flip ? 0 : 0), (a.H / 2 - 0.06) + (ent.y || 0), ent.z);
   // 受击闪白（颜色放大）+ 无敌闪烁
   if (ent.flashT > 0) {
     ent.flashT -= dt;
@@ -250,6 +280,16 @@ export function updateActorTransform(ent, dt) {
     ent.shadow.scale.set(sc, sc * 0.9, 1);
     ent.shadow.visible = !(ent.isPlayer && ent.dead);
   }
+}
+
+// 59 武器出手点（投影物起点 / 施法点）读取当前模型的手部尖端
+export function getMuzzlePos(ent, fallbackY = 1.0) {
+  const a = ent && ent.actor;
+  if (a && a.is3D && a.getMuzzle) {
+    try { return a.getMuzzle(); } catch (e) { /* fallthrough */ }
+  }
+  const f = ent ? (ent.facing || 0) : 0;
+  return { x: (ent ? ent.x : 0) + Math.cos(f) * 0.8, y: fallbackY, z: (ent ? ent.z : 0) + Math.sin(f) * 0.8 };
 }
 
 // 友方列表（敌人选目标用）
@@ -350,7 +390,7 @@ const trapGeo = new THREE.CircleGeometry(1, 24); trapGeo.rotateX(-Math.PI / 2);
 const trapRingGeo = new THREE.RingGeometry(0.86, 1, 28); trapRingGeo.rotateX(-Math.PI / 2);
 
 export function spawnTrap(o) {
-  const { x, z, radius = 1.4, duration = 12, armTime = 0.25, triggerDelay = 0, owner, kind = 'root', onTrigger, color = 0xffb347 } = o;
+  const { x, z, radius = 1.4, duration = 12, armTime = 0.25, triggerDelay = 0, owner, kind = 'root', onTrigger, color = 0xffb347, skillId = null } = o;
   const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.3, depthWrite: false, side: THREE.DoubleSide });
   const matR = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.85, depthWrite: false, side: THREE.DoubleSide });
   const g = new THREE.Group();
@@ -365,7 +405,7 @@ export function spawnTrap(o) {
   g.position.set(x, 0, z);
   R.fxGroup.add(g);
   const trap = {
-    id: nextId(), kind, x, z, radius, t: duration, armT: armTime, triggerDelay, owner, onTrigger,
+    id: nextId(), kind, skillId, x, z, radius, t: duration, armT: armTime, triggerDelay, owner, onTrigger,
     dead: false, group: g, mats: [mat, matR, coreMat], color, pulse: Math.random() * 6,
   };
   G.traps.push(trap);
@@ -487,7 +527,7 @@ export function spawnPickup(o) {
   group.add(glow);
   if (!projGroup.parent) R.fxGroup.add(projGroup);
   R.fxGroup.add(group);
-  const pk = { id: nextId(), x: px, z: pz, item, gold, potion, t: Math.random() * 3, group, im, beam, glow, mats: [beam.material, im.material, glow.material], dead: false };
+  const pk = { id: nextId(), x: px, z: pz, item, gold, potion, t: 0, warnCd: 0, group, im, beam, glow, mats: [beam.material, im.material, glow.material], dead: false };
   G.pickups.push(pk);
   return pk;
 }
@@ -517,28 +557,38 @@ export function updatePickups(dt) {
   const p = G.player;
   for (let i = G.pickups.length - 1; i >= 0; i--) {
     const pk = G.pickups[i];
-    if (pk.dead) { G.pickups.splice(i, 1); continue; }
+    if (pk.dead) {
+      if (pk.group.parent) pk.group.parent.remove(pk.group);
+      for (const m of pk.mats) m.dispose();
+      G.pickups.splice(i, 1); continue;
+    }
     pk.t += dt;
+    if (pk.warnCd > 0) pk.warnCd -= dt;
     pk.im.position.y = 0.55 + Math.sin(pk.t * 3) * 0.08;
     pk.beam.material.opacity = 0.6 + 0.2 * Math.sin(pk.t * 4);
     if (pk.t < 0.35) continue; // 刚掉落时稍等，避免瞬间拾取看不清
     if (!p || p.dead) continue;
-    if (Math.hypot(p.x - pk.x, p.z - pk.z) < 1.35) {
-      collectPickup(pk);
-      G.pickups.splice(i, 1);
+    // 金币 / 药剂自动吸拾范围更大（3.4m）；装备物品需走近 1.6m 拾取
+    const pickR = pk.item ? 1.6 : 3.4;
+    if (Math.hypot(p.x - pk.x, p.z - pk.z) < pickR) {
+      // 07 满包掉落：只有 collectPickup 返回成功才移除地面物品；满包时保留，腾出格子后自动重新拾取
+      if (collectPickup(pk)) { G.pickups.splice(i, 1); }
     }
   }
 }
 
-function collectPickup(pk) {
-  const char = G.char;
+// 07：返回是否拾取成功。失败（背包已满）时保留地面物品
+export function collectPickup(pk) {
+  const char = G.char; if (!char) return false;
   if (pk.item) {
     if (char.inventory.length >= CFG.BAG_SIZE) {
-      if (G.hooks.msg) G.hooks.msg('背包已满，无法拾取！', 'warn');
-      pk.t = 0; // 重置避免每帧刷屏
-      return;
+      if ((pk.warnCd || 0) <= 0) {
+        if (G.hooks.msg) G.hooks.msg('背包已满，无法拾取！腾出一格后可再次拾取。', 'warn');
+        pk.warnCd = 2.5;
+      }
+      return false;
     }
-    addItemToBag(char, pk.item);
+    if (!addItemToBag(char, pk.item)) return false;
     if (G.hooks.pickup) G.hooks.pickup(pk.item);
   } else if (pk.gold) {
     char.gold += pk.gold;
@@ -550,8 +600,7 @@ function collectPickup(pk) {
     if (G.hooks.sfx) G.hooks.sfx('pickup');
   }
   pk.dead = true;
-  if (pk.group.parent) pk.group.parent.remove(pk.group);
-  for (const m of pk.mats) m.dispose();
+  return true;
 }
 
 export function clearEntityVisuals() {

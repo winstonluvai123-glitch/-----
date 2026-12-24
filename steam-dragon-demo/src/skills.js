@@ -4,8 +4,9 @@ import { SKILLS } from './data/skills.js';
 import { R, spawnRing, spawnSlashArc, spawnGlowFlash, spawnBeam, spawnLightning, spawnTelegraph } from './hd2d.js';
 import { dealDamage, dmgNumber } from './combat.js';
 import { applySlow, applyRoot, applyMark, applyHealCut, applyStun } from './elements.js';
-import { spawnProjectile, spawnTrap, spawnArea, removeTrap, enemiesInCircle, inCone } from './entities.js';
+import { spawnProjectile, spawnTrap, spawnArea, removeTrap, enemiesInCircle, inCone, getMuzzlePos } from './entities.js';
 import { checkMagicCast, fieldOkAt } from './field.js';
+import { hasLineOfSight, isBlockedAt } from './world.js';
 
 const sfx = (n) => G.hooks.sfx && G.hooks.sfx(n);
 const msg = (t, k) => G.hooks.msg && G.hooks.msg(t, k);
@@ -21,6 +22,43 @@ export function faceAim(actor, aim) {
   actor.facing = Math.atan2(aim.z - actor.z, aim.x - actor.x);
 }
 
+// 22 近战 / 范围技能遮挡：隔着墙或关着的门不命中（保留明确设计为穿透的技能：光束、连锁闪电、地面落点类）
+function losOk(from, to) {
+  if (!G.world || !from || !to) return true;
+  return hasLineOfSight(G.world, from.x, from.z, to.x, to.z);
+}
+
+// 25 技能预览与实际判定共用：返回落点、形状、射程、作用范围与无效区域
+export function skillPlacement(s, p, aim) {
+  const range = s.range || 0;
+  const info = { type: s.type, range, radius: s.radius || 0, angle: s.angle || 0, width: s.width || 0, length: s.range || 0, shape: 'circle', pt: null, valid: true, reason: '' };
+  if (s.type === 'aoe_self' || s.type === 'buff' || s.type === 'whirl_duration') {
+    info.shape = 'self';
+    info.pt = { x: p.x, z: p.z };
+    return info;
+  }
+  if (s.type === 'cone') { info.shape = 'cone'; info.pt = { x: p.x, z: p.z }; return info; }
+  if (s.type === 'beam') { info.shape = 'beam'; info.pt = { x: p.x, z: p.z }; return info; }
+  if (s.type === 'dash') { info.shape = 'beam'; info.length = s.dist || 6; info.width = s.radius || 1.5; info.pt = { x: p.x, z: p.z }; return info; }
+  if (s.type === 'projectile') { info.shape = 'beam'; info.length = s.range || 12; info.width = s.width || 0.5; info.pt = { x: p.x, z: p.z }; return info; }
+  if (s.type === 'mark' || s.type === 'chain') {
+    info.shape = 'target'; info.pt = { x: aim.x, z: aim.z };
+    return info;
+  }
+  const pt = clampAim(p, aim, range || 9);
+  info.pt = pt;
+  if (s.type === 'trap' || s.type === 'trap_zone') {
+    info.shape = 'circle';
+    if (G.world && isBlockedAt(G.world, pt.x, pt.z, 0.25)) { info.valid = false; info.reason = '该位置无法放置陷阱'; }
+    if (s.count > 1) info.count = s.count;
+  }
+  if (s.type === 'aoe_target' || s.type === 'rain' || s.type === 'zone_control' || s.type === 'fatigue_zone') {
+    info.shape = 'circle';
+    if (G.world && isBlockedAt(G.world, pt.x, pt.z, 0.2)) { info.valid = false; info.reason = '落点在障碍物内'; }
+  }
+  return info;
+}
+
 // 玩家尝试施放技能槽位（返回是否成功进入施法/瞬发）
 export function tryCastSkill(p, idx, aim) {
   const char = G.char;
@@ -28,15 +66,16 @@ export function tryCastSkill(p, idx, aim) {
   if (!id) return false;
   const s = SKILLS[id];
   if (!s) return false;
-  if (p.dead) return false;
-  if (p.castT > 0) return false;
-  if (p.attackBusy > 0.06 || p.dashT > 0) return false;
-  if ((p.cds[id] || 0) > 0) return false;
-  if (p.mp < s.mp) { msg('精神力不足', 'warn'); sfx('deny'); return false; }
+  if (p.dead) { G._lastSkillTry = 'dead'; return false; }
+  if (p.castT > 0) { G._lastSkillTry = 'castT'; return false; }
+  if (p.attackBusy > 0.06 || p.dashT > 0) { G._lastSkillTry = 'busy:' + p.attackBusy.toFixed(2) + '/' + p.dashT.toFixed(2); return false; }
+  if ((p.cds[id] || 0) > 0) { G._lastSkillTry = 'cd:' + p.cds[id].toFixed(2); return false; }
+  if (p.mp < s.mp) { G._lastSkillTry = 'mp'; msg('精神力不足', 'warn'); sfx('deny'); return false; }
   if (s.magic) {
     const chk = checkMagicCast(p, true);
-    if (!chk.ok) { msg(chk.reason, 'warn'); sfx('deny'); return false; }
+    if (!chk.ok) { G._lastSkillTry = 'field:' + chk.reason; msg(chk.reason, 'warn'); sfx('deny'); return false; }
   }
+  G._lastSkillTry = 'ok:' + id;
   p.mp = Math.max(0, p.mp - s.mp);
   char.mp = p.mp;
   p.cds[id] = s.cd;
@@ -61,6 +100,7 @@ export function executeSkill(p, s, aim) {
       const doHit = () => {
         const list = enemiesInCircle(p.x, p.z, s.radius);
         for (const e of list) {
+          if (!losOk(p, e)) continue;
           dealDamage(p, e, {
             mult: s.mult, knockback: s.knockback || 0, knockup: s.knockup || 0, stun: s.stun || 0,
             heavy: true, numberKind: 'normal',
@@ -86,7 +126,7 @@ export function executeSkill(p, s, aim) {
       const list = [];
       for (const e of G.enemies) {
         if (e.dead || e.hp <= 0) continue;
-        if (inCone(p.x, p.z, facing, s.range, s.angle, e.x, e.z, e.radius || 0.4)) list.push(e);
+        if (inCone(p.x, p.z, facing, s.range, s.angle, e.x, e.z, e.radius || 0.4) && losOk(p, e)) list.push(e);
       }
       for (const e of list) {
         dealDamage(p, e, { mult: s.mult, knockback: s.knockback || 0.5, heavy: true, lifesteal: s.lifesteal || 0, numberKind: 'normal' });
@@ -103,7 +143,9 @@ export function executeSkill(p, s, aim) {
       break;
     }
     case 'dash': {
+      const dist = s.dist || 6;
       p.dashT = 0.24; p.dashDur = 0.24; p.dashX = fx; p.dashZ = fz;
+      p.dashSpeed = dist / 0.24; p.dashDistLeft = dist; // 15：按剩余距离结算，总位移 = dist
       p.dashMode = 'charge'; p.chargeHit = new Set(); p.chargeSkill = s;
       p.iframe = Math.max(p.iframe, 0.26);
       p.anim = 'walk'; p.animT = 0;
@@ -263,7 +305,7 @@ export function executeSkill(p, s, aim) {
           const off = (i - (count - 1) / 2) * 1.7;
           tx += perp.x * off; tz += perp.z * off;
         }
-        if (G.world && (isBlocked(G.world, tx, tz))) { tx = p.x + fx * 1.5; tz = p.z + fz * 1.5; }
+        if (G.world && isBlockedAt(G.world, tx, tz, 0.25)) { tx = p.x + fx * 1.5; tz = p.z + fz * 1.5; }
         const owner = p;
         const trapColor = s.vfx === 'poisonzone' ? 0x8fe05a : s.vfx === 'boomtrap' || s.vfx === 'mine' ? 0xff9a4c : 0xc8b080;
         spawnTrap({
@@ -298,11 +340,13 @@ export function executeSkill(p, s, aim) {
       break;
     }
     case 'projectile': {
+      const mz = getMuzzlePos(p, 1.0);
+      const sx = Number.isFinite(mz.x) ? mz.x : p.x + fx * 0.7, sz = Number.isFinite(mz.z) ? mz.z : p.z + fz * 0.7;
       spawnProjectile({
-        team: 'player', owner: p, x: p.x + fx * 0.7, z: p.z + fz * 0.7, dirx: fx, dirz: fz,
+        team: 'player', owner: p, x: sx, z: sz, dirx: fx * 2 + sx - p.x, dirz: fz * 2 + sz - p.z,
         speed: s.speed || 20, range: s.range || 12, mult: s.mult, pierce: !!s.pierce,
         kind: s.vfx === 'arrow' ? 'arrow' : 'orb', color: s.vfx === 'arrow' ? 0xd8f0a8 : 0x8fd8ff,
-        size: s.vfx === 'arrow' ? 0.9 : 0.8, knockback: 1.0,
+        size: s.vfx === 'arrow' ? 0.9 : 0.8, knockback: 1.0, y: Math.max(0.75, mz.y || 1.0),
       });
       sfx(s.sfx || 'bow');
       break;

@@ -18,6 +18,16 @@ export const MYTHICS = {
       name: '深渊凝视',
       desc: '暴击率提升至 60%。每次未暴击的攻击会使暴击率暂时提高 10%，直到出现暴击后重置为 60%。无需装备即生效。',
     },
+    // 54 可配置参数（固定攻击力加成 / 暴击率 / 未暴击累积），便于平衡首通价值
+    params: {
+      flatAtk: 300,
+      critRate: 0.60,
+      critRampStep: 0.10,
+      critRampMax: 6,
+      activeRadius: 6,
+      activeDuration: 12,
+      activeCd: 60,
+    },
     active: {
       id: 'deep_pressure',
       name: '深海之压',

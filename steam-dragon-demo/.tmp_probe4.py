@@ -1,0 +1,33 @@
+# -*- coding: utf-8 -*-
+from playwright.sync_api import sync_playwright
+URL="http://localhost:8765/index.html"
+with sync_playwright() as pw:
+    b=pw.chromium.launch(channel="msedge", headless=True, args=["--use-angle=swiftshader","--enable-unsafe-swiftshader","--ignore-gpu-blocklist"])
+    page=b.new_page(viewport={"width":1280,"height":720})
+    errs=[]
+    page.on("console", lambda m: errs.append(f"[{m.type}] {m.text}") if "404" not in m.text and m.type in ("error",) else None)
+    page.on("pageerror", lambda e: errs.append(f"[pageerror] {e}"))
+    page.goto(URL); page.wait_for_timeout(2600)
+    page.evaluate("localStorage.clear()"); page.reload(); page.wait_for_timeout(2600)
+    page.click('[data-act="open-select"]'); page.wait_for_timeout(300)
+    page.click('[data-act="pick-class"][data-cls="warrior"]'); page.wait_for_timeout(1600)
+    page.evaluate("window.__game.debug.enterZone('field')"); page.wait_for_timeout(1200)
+    ev = page.evaluate("window.__game.debug.triggerEvent(6)")
+    print("ev:", ev)
+    page.wait_for_timeout(400)
+    print("enemies with eventId:", page.evaluate("window.__game.G.enemies.filter(e => e.eventId).map(e => ({id: e.id, eventId: e.eventId, idx: e.eventTargetIdx, x: e.x, z: e.z, dead: e.dead}))"))
+    page.evaluate("([x,z]) => window.__game.debug.teleport(x+0.6, z)", [ev["x"], ev["z"]])
+    page.wait_for_timeout(900)
+    print("info events:", page.evaluate("window.__game.debug.info().events"), "modal:", page.evaluate("window.__game.UI.modalKind"))
+    print("enemies event:", page.evaluate("window.__game.G.enemies.filter(e => e.eventId).map(e => ({id: e.id, dead: e.dead, hp: e.hp, x: e.x, z: e.z}))"))
+    print("player:", page.evaluate("({x: window.__game.G.player.x, z: window.__game.G.player.z, dead: window.__game.G.player.dead, hp: window.__game.G.player.hp})"))
+    print("killAll result:", page.evaluate("(() => { try { window.__game.debug.killAll(); return 'ok'; } catch(e) { return 'ERR ' + e.stack; } })()"))
+    page.wait_for_timeout(600)
+    print("after kill events:", page.evaluate("window.__game.debug.info().events"))
+    print("char gold/xp/lv:", page.evaluate("({gold: window.__game.G.char.gold, xp: window.__game.G.char.xp, pending: window.__game.G.char.pendingLevels, inv: window.__game.G.char.inventory.map(i=>i.name)})"))
+    print("state:", page.evaluate("({modal: window.__game.UI.modalKind, block: window.__game.UI.isBlocking(), zone: window.__game.G.zoneId, t: window.__game.G.time})"))
+    page.wait_for_timeout(500)
+    print("state2:", page.evaluate("({modal: window.__game.UI.modalKind, block: window.__game.UI.isBlocking(), zone: window.__game.G.zoneId, t: window.__game.G.time})"))
+    print("errors:", len(errs))
+    for e in errs[:15]: print("  ", e)
+    b.close()

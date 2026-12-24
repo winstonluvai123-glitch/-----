@@ -85,6 +85,11 @@ const P_MAX = 900;
 
 export const R = {
   canvas: null, renderer: null, scene: null, camera: null,
+  cameraPersp: null, cameraOrtho: null,
+  projection: 'persp',          // 65 投影模式：'persp' 透视（默认） | 'ortho' 正交
+  orthoZoom: CFG.CAMERA.ORTHO_ZOOM_DEFAULT,
+  orthoHeight: 1,
+  occluders: [],
   worldGroup: null, fxGroup: null, ui3dGroup: null,
   focus: { x: 0, z: 0 },
   camDist: CFG.CAMERA.DIST,
@@ -108,7 +113,10 @@ export const R = {
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x0c141c);
     this.scene.fog = new THREE.Fog(0x0c141c, 30, 62);
-    this.camera = new THREE.PerspectiveCamera(CFG.CAMERA.FOV, 1, 0.5, 300);
+    // 65.4 保留透视主相机，新增正交主相机；后处理全屏通道使用独立的 post.cam（不受切换影响）
+    this.cameraPersp = new THREE.PerspectiveCamera(CFG.CAMERA.FOV, 1, CFG.CAMERA.NEAR, CFG.CAMERA.FAR);
+    this.cameraOrtho = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 600);
+    this.camera = this.cameraPersp;
 
     this.fxGroup = new THREE.Group();
     this.scene.add(this.fxGroup);
@@ -123,9 +131,209 @@ export const R = {
     const w = window.innerWidth, h = window.innerHeight;
     this.renderer.setSize(w, h, false);
     this.canvas.style.width = w + 'px'; this.canvas.style.height = h + 'px';
-    this.camera.aspect = w / h;
-    this.camera.updateProjectionMatrix();
+    this._applyCameraProjection();
     if (this.post) this.post.resize(Math.floor(w * this.renderer.getPixelRatio()), Math.floor(h * this.renderer.getPixelRatio()));
+  },
+
+  // ---------- 65 投影模式 ----------
+  // 65.6：d = 透视相机到焦平面的轴向距离（= camDist），F = 垂直视场角；正交可视高度 H = 2d·tan(F/2)，宽度 W = H × 画布宽高比
+  computeOrthoHeight() {
+    const d = Math.max(1, this.camDist);
+    const F = CFG.CAMERA.FOV * Math.PI / 180;
+    return 2 * d * Math.tan(F / 2);
+  },
+  _applyCameraProjection() {
+    const w = Math.max(1, window.innerWidth), h = Math.max(1, window.innerHeight);
+    const aspect = w / h;
+    if (this.cameraPersp) {
+      this.cameraPersp.aspect = aspect;
+      this.cameraPersp.updateProjectionMatrix();
+    }
+    if (this.cameraOrtho) {
+      const H = this.computeOrthoHeight();
+      const z = Math.max(0.05, this.orthoZoom || 1);
+      this.orthoHeight = H / z;
+      const W = (H / z) * aspect; // 横竖比例不拉伸
+      const c = this.cameraOrtho;
+      c.left = -W / 2; c.right = W / 2; c.top = H / z / 2; c.bottom = -H / z / 2;
+      c.near = 0.1; c.far = 600;
+      c.zoom = 1; // 可视范围已经按 zoom 折算，避免二次缩放
+      c.updateProjectionMatrix();
+    }
+  },
+  setProjection(mode, opts = {}) {
+    const m = mode === 'ortho' ? 'ortho' : 'persp';
+    if (this.projection === m && !opts.force) return false;
+    this.projection = m;
+    this.camera = m === 'ortho' ? this.cameraOrtho : this.cameraPersp;
+    // 65.6 正交初始 zoom 设为 1（首次进入正交模式时）
+    if (m === 'ortho' && !this._orthoEntered) { this._orthoEntered = true; this.orthoZoom = CFG.CAMERA.ORTHO_ZOOM_DEFAULT; }
+    this._applyCameraProjection();
+    // 65.8 切换后先刷新相机矩阵再拾取（不重置角色/战斗/冷却/任务，不重建渲染器）
+    const ndc = this._lastMouseNdc || null;
+    this.updateCamera(0, ndc);
+    this.camera.updateMatrixWorld(true);
+    return true;
+  },
+  // 65.7 滚轮：透视调距离，正交调 zoom（调可视高度），互不重复缩放
+  handleWheel(delta) {
+    if (!delta) return;
+    if (this.projection === 'ortho') {
+      this.orthoZoom = Math.max(CFG.CAMERA.ORTHO_ZOOM_MIN, Math.min(CFG.CAMERA.ORTHO_ZOOM_MAX, this.orthoZoom - delta * CFG.CAMERA.ORTHO_ZOOM_STEP));
+      this._applyCameraProjection();
+    } else {
+      this.camDist = Math.max(CFG.CAMERA.DIST_MIN, Math.min(CFG.CAMERA.DIST_MAX, this.camDist + delta * 1.6));
+      this._applyCameraProjection();
+    }
+  },
+  getViewInfo() {
+    const o = this.cameraOrtho;
+    return {
+      projection: this.projection, camDist: this.camDist, orthoZoom: this.orthoZoom, orthoHeight: this.orthoHeight,
+      orthoWidth: o ? (o.right - o.left) : 0, orthoLeft: o ? o.left : 0, orthoRight: o ? o.right : 0, orthoTop: o ? o.top : 0, orthoBottom: o ? o.bottom : 0,
+      expectedOrthoHeight: this.computeOrthoHeight(),
+      fov: CFG.CAMERA.FOV, aspect: window.innerWidth / Math.max(1, window.innerHeight),
+      camType: this.camera === this.cameraOrtho ? 'OrthographicCamera' : 'PerspectiveCamera',
+      postCamType: this.post ? (this.post.cam.isOrthographicCamera ? 'OrthographicCamera' : 'other') : null,
+      camPos: { x: this.camera.position.x, y: this.camera.position.y, z: this.camera.position.z },
+      camIsSameRef: this.cameraPersp === this.cameraPersp, rendererId: this.renderer ? this.renderer.info.render.frame : -1,
+    };
+  },
+
+  // ---------- 25 技能预览（与 executeSkill / skillPlacement 共用参数） ----------
+  _preview: null,
+  _previewSig: '',
+  showSkillPreview(info) {
+    if (!info) { this.hideSkillPreview(); return; }
+    const sig = [info.shape, info.type, (info.range || 0).toFixed(2), (info.radius || 0).toFixed(2), (info.angle || 0).toFixed(1), (info.width || 0).toFixed(2), (info.length || 0).toFixed(2), info.valid ? 1 : 0, info.invalidArea ? info.invalidArea.length : 0].join('|');
+    if (!this._preview || sig !== this._previewSig) {
+      this.hideSkillPreview();
+      const group = new THREE.Group();
+      const mats = [], items = [];
+      const mkMat = (color, opacity) => { const m = new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending }); mats.push(m); return m; };
+      const edgeCol = info.valid === false ? 0xff4444 : 0xffd24a;
+      const fillCol = info.valid === false ? 0xff4444 : 0xffe08a;
+      const add = (mesh, kind, rotates = false) => { group.add(mesh); items.push({ mesh, kind, rotates }); };
+      // 射程环（以施法者为中心）
+      if (info.range > 0 && info.shape !== 'self') {
+        const g = new THREE.RingGeometry(info.range - 0.07, info.range, 64); g.rotateX(-Math.PI / 2);
+        add(new THREE.Mesh(g, mkMat(0x6fd0ff, 0.55)), 'from');
+      }
+      if (info.shape === 'self' || info.shape === 'circle') {
+        const r = info.radius || 1;
+        const kind = info.shape === 'self' ? 'from' : 'target';
+        add(new THREE.Mesh(makeCircleGeo(r, 48), mkMat(fillCol, 0.14)), kind);
+        const rg = new THREE.RingGeometry(Math.max(0.05, r - 0.1), r, 56); rg.rotateX(-Math.PI / 2);
+        add(new THREE.Mesh(rg, mkMat(edgeCol, 0.9)), kind);
+        // 无效区域：落点位于障碍物 / 墙体占用的部分（红色）
+        if (info.invalidArea) for (const iv of info.invalidArea) {
+          if (iv.r <= 0) continue;
+          const ig = makeCircleGeo(iv.r, 20);
+          const im = new THREE.Mesh(ig, mkMat(0xff3030, 0.42)); im.position.set(iv.x, 0.075, iv.z); add(im, 'fixed');
+        }
+      } else if (info.shape === 'cone') {
+        const half = ((info.angle || 60) * Math.PI / 180) / 2;
+        const g = makeSectorGeo(info.radius || 3, half, 28);
+        add(new THREE.Mesh(g, mkMat(fillCol, 0.18)), 'from', true);
+        // 用扇形叠加近似描边
+        add(new THREE.Mesh(makeSectorGeo((info.radius || 3), half, 28), mkMat(edgeCol, 0.45)), 'from', true);
+      } else if (info.shape === 'beam') {
+        const len = info.length || 6, w = Math.max(0.4, info.width || 1);
+        const g = new THREE.PlaneGeometry(len, w); g.rotateX(-Math.PI / 2); g.translate(len / 2, 0, 0);
+        add(new THREE.Mesh(g, mkMat(fillCol, 0.18)), 'from', true);
+        // 两条侧边线
+        const eg = new THREE.PlaneGeometry(len, 0.09); eg.rotateX(-Math.PI / 2); eg.translate(len / 2, 0, w / 2);
+        add(new THREE.Mesh(eg, mkMat(edgeCol, 0.85)), 'from', true);
+        const eg2 = eg.clone(); eg2.translate(0, 0, -w);
+        add(new THREE.Mesh(eg2, mkMat(edgeCol, 0.85)), 'from', true);
+      } else if (info.shape === 'target') {
+        const rg = new THREE.RingGeometry(0.42, 0.55, 32); rg.rotateX(-Math.PI / 2);
+        add(new THREE.Mesh(rg, mkMat(edgeCol, 0.9)), 'target');
+      }
+      group.position.set(0, 0.05, 0);
+      this.fxGroup.add(group);
+      this._preview = { group, mats, items };
+      this._previewSig = sig;
+    }
+    // 每帧更新位置与朝向（跟随角色与光标）
+    const facing = info.facing || 0;
+    const from = info.from || { x: info.x, z: info.z };
+    for (const it of this._preview.items) {
+      if (it.kind === 'from') { it.mesh.position.x = from.x; it.mesh.position.z = from.z; }
+      else if (it.kind === 'target') { it.mesh.position.x = info.x; it.mesh.position.z = info.z; }
+      if (it.rotates) it.mesh.rotation.y = -facing;
+    }
+    this._preview.group.visible = true;
+  },
+  hideSkillPreview() {
+    if (this._preview) {
+      if (this._preview.group.parent) this._preview.group.parent.remove(this._preview.group);
+      for (const m of this._preview.mats) m.dispose();
+      this._preview.group.traverse(o => { if (o.geometry) o.geometry.dispose(); });
+      this._preview = null; this._previewSig = '';
+    }
+  },
+
+  // ---------- 24 当前目标脚下圆环 / 64 交互高亮 ----------
+  _hoverRing: null, _interactRing: null,
+  setHoverMarker(target, r = 0.6) {
+    if (!this._hoverRing) {
+      const g = new THREE.RingGeometry(0.82, 1.0, 40); g.rotateX(-Math.PI / 2);
+      const m = new THREE.MeshBasicMaterial({ color: 0xffe066, transparent: true, opacity: 0.95, depthWrite: false, side: THREE.DoubleSide });
+      this._hoverRing = new THREE.Mesh(g, m); this._hoverRing.renderOrder = 6; this._hoverRing.visible = false; this.fxGroup.add(this._hoverRing);
+    }
+    if (!target) { this._hoverRing.visible = false; return; }
+    const rr = Math.max(0.55, (target.radius || 0.5) + 0.28);
+    this._hoverRing.visible = true;
+    this._hoverRing.position.set(target.x, 0.08, target.z);
+    this._hoverRing.scale.set(rr, 1, rr);
+    this._hoverRing.material.color.setHex(target.isBoss ? 0x5ff0ff : target.isElite ? 0xff9a4c : 0xffe066);
+  },
+  setInteractMarker(pos, r = 0.6) {
+    if (!this._interactRing) {
+      const g = new THREE.RingGeometry(0.78, 1.0, 40); g.rotateX(-Math.PI / 2);
+      const m = new THREE.MeshBasicMaterial({ color: 0x8fe8ff, transparent: true, opacity: 0.9, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending });
+      this._interactRing = new THREE.Mesh(g, m); this._interactRing.renderOrder = 6; this._interactRing.visible = false; this.fxGroup.add(this._interactRing);
+    }
+    if (!pos) { this._interactRing.visible = false; return; }
+    this._interactRing.visible = true;
+    this._interactRing.position.set(pos.x, 0.075, pos.z);
+    this._interactRing.scale.set(r, 1, r);
+  },
+
+  // ---------- 34 前景遮挡淡出 ----------
+  setOccluders(list) { this.occluders = list || []; for (const o of this.occluders) o._faded = false; },
+  updateOcclusion(fx, fz, fy = 1.1) {
+    if (!this.occluders || !this.occluders.length) return;
+    const cam = this.camera.position;
+    const dx = fx - cam.x, dy = fy - cam.y, dz = fz - cam.z;
+    const len2 = dx * dx + dy * dy + dz * dz || 1;
+    for (const o of this.occluders) {
+      const cx = o.cx, cy = o.cy, cz = o.cz;
+      // 线段 cam → target 与遮挡球求交（取最近交点参数 t，t∈[0,1] 表示在目标之前遮挡）
+      const mx = cam.x - cx, my = cam.y - cy, mz = cam.z - cz;
+      const b = mx * dx + my * dy + mz * dz;
+      const c = mx * mx + my * my + mz * mz - o.r * o.r;
+      let occluding = false;
+      if (c <= 0) {
+        occluding = true; // 相机在球内
+      } else {
+        const disc = b * b - len2 * c;
+        if (disc >= 0) {
+          const t = (-b - Math.sqrt(disc)) / len2;
+          if (t >= 0 && t <= 1) occluding = true;
+        }
+      }
+      if (occluding !== o._faded) {
+        o._faded = occluding;
+        for (const fm of o.mats) {
+          const tr = occluding || !!fm.baseTransparent;
+          if (fm.mat.transparent !== tr) { fm.mat.transparent = tr; fm.mat.needsUpdate = true; }
+          fm.mat.opacity = occluding ? 0.22 : fm.baseOpacity;
+          fm.mat.depthWrite = !occluding;
+        }
+      }
+    }
   },
 
   // ---------- 后处理 ----------
@@ -315,8 +523,14 @@ export const R = {
 
   updateCamera(dt, mouseNdc) {
     const p = this.focus;
-    this._lastFocus.x += (p.x - this._lastFocus.x) * Math.min(1, dt * 8);
-    this._lastFocus.z += (p.z - this._lastFocus.z) * Math.min(1, dt * 8);
+    if (dt > 0) {
+      this._lastFocus.x += (p.x - this._lastFocus.x) * Math.min(1, dt * 8);
+      this._lastFocus.z += (p.z - this._lastFocus.z) * Math.min(1, dt * 8);
+    } else {
+      // 切换投影等瞬时刷新：直接对齐焦点，避免残留插值
+      this._lastFocus.x = p.x; this._lastFocus.z = p.z;
+    }
+    if (mouseNdc) this._lastMouseNdc = mouseNdc;
 
     // 鼠标 look-ahead
     let lx = 0, lz = 0;
@@ -326,14 +540,16 @@ export const R = {
       lx = (right.x * mouseNdc.x - fwd.x * mouseNdc.y) * 1.6;
       lz = (right.z * mouseNdc.x - fwd.z * mouseNdc.y) * 1.6;
     }
-    this.lookahead.x += (lx - this.lookahead.x) * Math.min(1, dt * 4);
-    this.lookahead.z += (lz - this.lookahead.z) * Math.min(1, dt * 4);
+    if (dt > 0) {
+      this.lookahead.x += (lx - this.lookahead.x) * Math.min(1, dt * 4);
+      this.lookahead.z += (lz - this.lookahead.z) * Math.min(1, dt * 4);
+    }
 
     const tx = this._lastFocus.x + this.lookahead.x, tz = this._lastFocus.z + this.lookahead.z;
     const d = this.camDist;
     const ox = Math.sin(YAW) * Math.cos(PITCH) * d, oy = Math.sin(PITCH) * d, oz = Math.cos(YAW) * Math.cos(PITCH) * d;
 
-    // 震屏
+    // 震屏（65.5 两种投影共用同一套偏航/俯角/跟随焦点/预判/震屏）
     this.trauma = Math.max(0, this.trauma - dt * 1.9);
     this.shakeT += dt * 38;
     const s = this.trauma * this.trauma;
@@ -341,14 +557,21 @@ export const R = {
     const sz = (Math.cos(this.shakeT * 1.7) + Math.sin(this.shakeT * 3.1)) * 0.5 * s * 0.9 + this.kickZ;
     this.kickX *= Math.max(0, 1 - dt * 10); this.kickZ *= Math.max(0, 1 - dt * 10);
 
-    this.camera.position.set(tx + ox + sx, oy + s * 0.3, tz + oz + sz);
-    this.camera.lookAt(tx + sx * 0.5, 0.8, tz + sz * 0.5);
+    const px = tx + ox + sx, py = oy + s * 0.3, pz = tz + oz + sz;
+    const lx2 = tx + sx * 0.5, ly2 = 0.8, lz2 = tz + sz * 0.5;
+    this.cameraPersp.position.set(px, py, pz);
+    this.cameraPersp.lookAt(lx2, ly2, lz2);
+    this.cameraOrtho.position.set(px, py, pz);
+    this.cameraOrtho.lookAt(lx2, ly2, lz2);
+    if (this.projection === 'ortho') this._applyCameraProjection();
+    this.camera.updateMatrixWorld(true);
   },
 
-  // 屏幕坐标 → 地面坐标 (y=0 平面)
+  // 屏幕坐标 → 地面坐标 (y=0 平面)。65.8：始终读取当前主相机（透视 / 正交均可），切换后矩阵已刷新
   _ray: null,
   screenToGround(clientX, clientY) {
     if (!this._ray) this._ray = new THREE.Raycaster();
+    this.camera.updateMatrixWorld(true);
     const ndc = new THREE.Vector2((clientX / window.innerWidth) * 2 - 1, -(clientY / window.innerHeight) * 2 + 1);
     this._ray.setFromCamera(ndc, this.camera);
     const o = this._ray.ray.origin, d = this._ray.ray.direction;
@@ -357,8 +580,9 @@ export const R = {
     return { x: o.x + d.x * t, z: o.z + d.z * t };
   },
 
-  // 3D 坐标 → 屏幕 CSS 像素
+  // 3D 坐标 → 屏幕 CSS 像素（飘字 / 血条 / 小地图方向都走当前相机）
   worldToScreen(x, y, z) {
+    this.camera.updateMatrixWorld(true);
     const v = this._v || (this._v = new THREE.Vector3());
     v.set(x, y, z).project(this.camera);
     return { x: (v.x * 0.5 + 0.5) * window.innerWidth, y: (-v.y * 0.5 + 0.5) * window.innerHeight, behind: v.z > 1 };
@@ -369,6 +593,7 @@ export const R = {
     this.time += realDt;
     this.updateCamera(realDt, mouseNdc);
     this._updateParticles(realDt);
+    this.updateOcclusion(this.focus.x, this.focus.z, 1.1);
     for (let i = this.fx.length - 1; i >= 0; i--) {
       const f = this.fx[i];
       f.t += dt;

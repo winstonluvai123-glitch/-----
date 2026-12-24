@@ -1,12 +1,14 @@
 // 道具数据表（文档三）：7 品阶、7 槽位、7 系元素词条。
+// 53 装备等级：Demo 角色上限 15 级。原 30~75 的匹配门槛在试玩版内不可达（高阶装备永远只生效 30%），
+// 现改为 15 级内可达的 Demo 匹配门槛：精铁3 / 白银6 / 黄金9 / 史诗12 / 传说15（原文档值：15/30/45/60/75）
 export const TIERS = [
-  { id: 'common', name: '平凡', n: -1, min: 1, max: 10, match: 0, affixMax: 0, color: '#b9c0c8' },
-  { id: 'iron', name: '精铁', n: 0, min: 11, max: 20, match: 15, affixMax: 1, color: '#f1f1f1' },
-  { id: 'silver', name: '白银', n: 1, min: 21, max: 30, match: 30, affixMax: 2, color: '#8fe6ff' },
-  { id: 'gold', name: '黄金', n: 2, min: 31, max: 40, match: 45, affixMax: 3, color: '#ffd24a' },
-  { id: 'epic', name: '史诗', n: 3, min: 41, max: 50, match: 60, affixMax: 4, color: '#c58bff' },
-  { id: 'legend', name: '传说', n: 4, min: 51, max: 60, match: 75, affixMax: 5, color: '#ff9a3c' },
-  { id: 'mythic', name: '神话', n: -1, min: 0, max: 0, match: 0, affixMax: 0, color: '#ff5566' },
+  { id: 'common', name: '平凡', n: -1, min: 1, max: 10, match: 0, matchDoc: 0, affixMax: 0, color: '#b9c0c8' },
+  { id: 'iron', name: '精铁', n: 0, min: 11, max: 20, match: 3, matchDoc: 15, affixMax: 1, color: '#f1f1f1' },
+  { id: 'silver', name: '白银', n: 1, min: 21, max: 30, match: 6, matchDoc: 30, affixMax: 2, color: '#8fe6ff' },
+  { id: 'gold', name: '黄金', n: 2, min: 31, max: 40, match: 9, matchDoc: 45, affixMax: 3, color: '#ffd24a' },
+  { id: 'epic', name: '史诗', n: 3, min: 41, max: 50, match: 12, matchDoc: 60, affixMax: 4, color: '#c58bff' },
+  { id: 'legend', name: '传说', n: 4, min: 51, max: 60, match: 15, matchDoc: 75, affixMax: 5, color: '#ff9a3c' },
+  { id: 'mythic', name: '神话', n: -1, min: 0, max: 0, match: 0, matchDoc: 0, affixMax: 0, color: '#ff5566' },
 ];
 export const TIER_BY_ID = Object.fromEntries(TIERS.map(t => [t.id, t]));
 

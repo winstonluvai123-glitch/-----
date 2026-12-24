@@ -53,20 +53,29 @@ export const CFG = {
   },
 
   // 镜头
-  CAMERA: { PITCH: 52 * Math.PI / 180, YAW: 45 * Math.PI / 180, DIST: 21, DIST_MIN: 15, DIST_MAX: 29, FOV: 30 },
+  // 透视：PerspectiveCamera（FOV）；正交：OrthographicCamera（可视高度 H = 2·d·tan(F/2)，由当前 d 与 F 换算，zoom 初始 1）
+  CAMERA: {
+    PITCH: 52 * Math.PI / 180, YAW: 45 * Math.PI / 180, DIST: 21, DIST_MIN: 15, DIST_MAX: 29, FOV: 30,
+    ORTHO_ZOOM_MIN: 0.55, ORTHO_ZOOM_MAX: 2.4, ORTHO_ZOOM_DEFAULT: 1, ORTHO_ZOOM_STEP: 0.08,
+    NEAR: 0.5, FAR: 300,
+  },
 
   // 玩家基础
+  // 04 闪避距离：普通职业 2.0 米，游侠 2.6 米（首轮测试值，集中在此配置）
+  // 15 帧率无关：闪避/冲锋以「剩余距离」结算，每帧最多走完剩余距离
+  // 16 闪避方向：有移动输入沿输入方向；静止时朝光标方向；光标贴近脚下（<DODGE_AIM_MIN_DIST）沿上次有效朝向
   PLAYER: {
     WALK_SPEED: 5.0,
-    DODGE_DIST: 3.4,
+    DODGE_DIST: 2.0,
     DODGE_TIME: 0.18,
     DODGE_IFRAME: 0.2,
     DODGE_CD: 1.1,
-    RANGER_DODGE_DIST: 4.6,
-    RANGER_DODGE_TIME: 0.22,
+    RANGER_DODGE_DIST: 2.6,
+    RANGER_DODGE_TIME: 0.2,
     RANGER_DODGE_IFRAME: 0.35,
     RANGER_DODGE_CD: 1.4,
     RANGER_DODGE_CHARGES: 2,
+    DODGE_AIM_MIN_DIST: 0.7,
     BLOCK_REDUCE: 0.7,
     BLOCK_SLOW: 0.45,
     HIT_INVULN: 0.15, // 受击后短暂无敌，防止被连击秒杀
@@ -74,4 +83,20 @@ export const CFG = {
 
   // 交互半径
   INTERACT_RADIUS: 2.0,
+
+  // 角色间软碰撞（17 / 18）
+  SEPARATION: {
+    PLAYER_PUSH: 0.35,   // 玩家被推开的权重（优先保证玩家脱身，其他角色让位）
+    OTHER_PUSH: 0.65,
+    ENEMY_SPACING: 0.95, // 近战敌人攻击位环半径系数（相对半身半径）
+    ITERATIONS: 2,
+  },
+
+  // 自动保存（56）
+  AUTOSAVE_INTERVAL: 30,
+  AUTOSAVE_QUIET_AFTER: 2, // 连续成功 N 次后仅更新「上次保存」时间，不再弹 toast
+
+  // 65.3 投影模式独立偏好键（与存档分离）
+  PREFS_KEY: 'steam-dragon-prefs-v1',
+  SAVE_KEY: 'steam-dragon-save-v2',
 };

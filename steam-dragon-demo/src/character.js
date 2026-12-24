@@ -1,5 +1,6 @@
 // 角色系统：四维面板 / 自由点分档 / 职业等级（D&D 兼职）/ 转职 / 经验 / 派生属性
 import { CFG } from './config.js';
+import { MYTHICS } from './data/mythic.js';
 import { CLASSES, BRANCHES, CLASS_ORDER } from './data/classes.js';
 import { SKILLS } from './data/skills.js';
 import { SLOTS, ELEMENTS } from './data/items.js';
@@ -35,7 +36,11 @@ export function getStats(char, opts = {}) {
   const affixTotals = affixesActive ? rawAffixTotals : zeroAffixTotals();
   const hasFang = !!(char.mythic && char.mythic.leviathan_fang);
   let critRate = CFG.CRIT.RATE;
-  if (hasFang) critRate = 0.60 + (char.critRamp || 0) * 0.10; // 利维坦之牙被动：无需装备即生效
+  if (hasFang) {
+    // 54 利维坦之牙被动：无需装备即生效；数值集中可配置（data/mythic.js params）
+    const fp = (MYTHICS.leviathan_fang && MYTHICS.leviathan_fang.params) || {};
+    critRate = (fp.critRate !== undefined ? fp.critRate : 0.60) + (char.critRamp || 0) * (fp.critRampStep !== undefined ? fp.critRampStep : 0.10);
+  }
   critRate = Math.min(1, critRate);
   const critMult = CFG.CRIT.MULT + afxWind(affixTotals) / 100;
   return {
@@ -201,9 +206,28 @@ export function grantMythic(char, id) {
   if (char.mythic[id]) return null;
   char.mythic[id] = true;
   const item = makeMythic(id);
-  char.inventory.push(item);
+  // 08 满包保护：神话道具不可丢失 —— 背包满时进入持久化「待领取」列表
+  if (char.inventory.length >= CFG.BAG_SIZE) {
+    char.pendingItems = char.pendingItems || [];
+    char.pendingItems.push({ ...item, _source: '神话道具 · 首通奖励', _at: Date.now() });
+  } else {
+    char.inventory.push(item);
+  }
   return item;
 }
+
+// 08 待领取列表：背包有空位时领取一件
+export function claimPendingItem(char, index) {
+  if (!char.pendingItems || index < 0 || index >= char.pendingItems.length) return { ok: false, reason: '没有可领取的物品' };
+  if (char.inventory.length >= CFG.BAG_SIZE) return { ok: false, reason: '背包已满，请先腾出空间' };
+  const item = char.pendingItems.splice(index, 1)[0];
+  const clean = { ...item }; delete clean._source; delete clean._at;
+  char.inventory.push(clean);
+  return { ok: true, item: clean };
+}
+export function pendingCount(char) { return char && char.pendingItems ? char.pendingItems.length : 0; }
+
+export function cloneChar(char) { return JSON.parse(JSON.stringify(char)); }
 
 export function addTempHeal(char, amt, stats) {
   if (amt <= 0) return;
@@ -254,6 +278,9 @@ export function createCharacter(clsId) {
     dungeonClears: 0,
     kills: 0,
     playTime: 0,
+    flags: {},            // 10 持久化事件状态（如 aqiRecruited 阿七招募资格）
+    pendingItems: [],     // 08 待领取物品（满包时的持久化列表）
+    lastFacing: 0,
   };
   char.classes[clsId] = 1;
   const w = genItem('common', { kind: 'weapon', weaponType: CLASSES[clsId].weaponType, forceName: CLASSES[clsId].startWeapon, runeChance: 0 });
